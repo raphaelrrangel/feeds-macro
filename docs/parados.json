@@ -1,8 +1,4 @@
 {
- "nri_finsights": {
-  "limite_dias": 45,
-  "ultimo_item": "2026-10-20"
- },
  "nri_kiuchi": {
   "limite_dias": 75,
   "ultimo_item": "2026-08-14"
