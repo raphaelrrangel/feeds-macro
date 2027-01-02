@@ -6,14 +6,24 @@ from xml.sax.saxutils import escape
 H={'User-Agent':'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36'}
 HOJE=dt.date.today()
 import time,sys
+from urllib.parse import urlparse
+class Manutencao(Exception): pass
+MANUT=set()   # sites que responderam com pagina de manutencao nesta rodada
+TIT_MANUT=re.compile(r'メンテナンス|maintenance',re.I)
+def em_manutencao(t):
+    # so o 1o <title> de pagina HTML: titulo de artigo dentro de RSS nao conta
+    m=re.search(r'<title[^>]*>([^<]*)',t)
+    return bool(m and re.search(r'<html',t[:m.start()],re.I) and TIT_MANUT.search(m.group(1)))
 def get(u,tentativas=3):
     # tentativas com espera: o GitHub Actions as vezes recebe timeout/403/5xx temporario dos sites
     ult=None
     for i in range(tentativas):
         try:
-            r=requests.get(u,headers=H,timeout=(10,25));r.raise_for_status()
+            r=requests.get(u,headers=H,timeout=(10,25))
             if 'charset' not in r.headers.get('content-type','').lower(): r.encoding='utf-8'   # sem charset o requests assume latin-1 e estraga acentos
-            return r.text
+            if em_manutencao(r.text): MANUT.add(urlparse(u).netloc);raise Manutencao(f'site em manutencao: {u}')
+            r.raise_for_status();return r.text
+        except Manutencao: raise   # repetir nao adianta
         except Exception as e:
             ult=e;print(f'aviso: {u} tentativa {i+1}/{tentativas}: {type(e).__name__} {e}',file=sys.stderr);time.sleep(5*(i+1))
     raise ult
@@ -89,6 +99,7 @@ except Exception as e:
 # falhando; antes disso o feed antigo e mantido e o aviso fica no log. Sem falha, o arquivo nao muda (sem commit diario).
 import json,os
 TOLERANCIA_DIAS=1
+TOLERANCIA_MANUT=10   # site que se declara em manutencao (ex.: Daiwa fecha o site na virada do ano): aviso ate 10 dias
 ARQ_ST='docs/status.json'
 try: st=json.load(open(ARQ_ST,encoding='utf-8'))
 except Exception: st={}
@@ -97,7 +108,9 @@ for k,(n,l,it) in fontes.items():
     if len(it)<MIN[k]:
         desde=dt.date.fromisoformat(st.setdefault(k,HOJE.isoformat()));dias=(HOJE-desde).days   # sem registro: o relogio comeca hoje
         msg=f'{k}: {len(it)} itens < minimo {MIN[k]}; feed antigo preservado; falhando desde {desde} ({dias} dias)'
-        if dias>TOLERANCIA_DIAS: falhas.append(msg);print('FALHA',msg)
+        manut=urlparse(l).netloc in MANUT
+        if manut: msg+='; site em manutencao'
+        if dias>(TOLERANCIA_MANUT if manut else TOLERANCIA_DIAS): falhas.append(msg);print('FALHA',msg)
         else: print('::warning::'+msg)
         continue
     st.pop(k,None)
@@ -120,4 +133,4 @@ for k,(n,l,it) in fontes.items():
         pa[k]={'ultimo_item':ult.isoformat(),'limite_dias':LIMITE_IDADE[k]};print(f'::warning::{k}: parado, item mais recente {ult} ({idade} dias; limite {LIMITE_IDADE[k]})')
     else: pa.pop(k,None)
 if json.dumps(pa,sort_keys=True)!=pa0 or (pa and not os.path.exists(ARQ_PA)): json.dump(pa,open(ARQ_PA,'w',encoding='utf-8'),indent=1,sort_keys=True)
-if falhas: raise SystemExit(f'Feeds falhando ha mais de {TOLERANCIA_DIAS} dias (layout mudou ou site fora do ar?): '+'; '.join(falhas))
+if falhas: raise SystemExit(f'Feeds falhando alem da tolerancia (layout mudou ou site fora do ar?): '+'; '.join(falhas))
